@@ -115,6 +115,20 @@
 namespace {
 	constexpr std::string_view INVALID_LXFML_PREFIX = "invalid_lxfml_";
 
+	/**
+	 * Verifies that sysAddr belongs to the current property owner, logging rejected attempts.
+	 * @param sysAddr the address of the client sending the message
+	 * @param action human-readable description of the attempted action for logging
+	 * @return true if sysAddr is the property owner, false otherwise
+	 */
+	bool RequirePropertyOwner(const SystemAddress& sysAddr, const char* const action) {
+		if (PropertyManagementComponent::IsOwner(sysAddr)) return true;
+
+		auto* const sender = PlayerManager::GetPlayer(sysAddr);
+		LOG("Player %llu at (%s) tried to %s on a property they do not own", sender ? sender->GetObjectID() : LWOOBJID_EMPTY, sysAddr.ToString(), action);
+		return false;
+	}
+
 	// Max invalid lxfml files kept in the log directory, so a client spamming bad saves can't fill the disk.
 	constexpr uint32_t MAX_INVALID_LXFML_FILES = 100;
 
@@ -2134,6 +2148,8 @@ void GameMessages::SendUGCEquipPostDeleteBasedOnEditMode(LWOOBJID objectId, cons
 }
 
 void GameMessages::HandleSetPropertyAccess(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
+	if (!RequirePropertyOwner(sysAddr, "change property access")) return;
+
 	uint8_t accessType{};
 	int32_t renew{};
 
@@ -2146,8 +2162,6 @@ void GameMessages::HandleSetPropertyAccess(RakNet::BitStream& inStream, Entity* 
 	if (renewIsDefault != 0) inStream.Read(renew);
 
 	LOG("Set privacy option to: %i", accessType);
-
-	if (PropertyManagementComponent::Instance() == nullptr) return;
 
 	PropertyManagementComponent::Instance()->SetPrivacyOption(static_cast<PropertyPrivacyOption>(accessType));
 }
@@ -2179,7 +2193,7 @@ void GameMessages::HandleUnUseModel(RakNet::BitStream& inStream, Entity* entity,
 }
 
 void GameMessages::HandleUpdatePropertyOrModelForFilterCheck(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "update property details")) return;
 
 	bool isProperty{};
 	LWOOBJID objectId{};
@@ -2354,19 +2368,23 @@ void GameMessages::HandleStartBuildingWithItem(RakNet::BitStream& inStream, Enti
 }
 
 void GameMessages::HandlePropertyEditorBegin(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "enter property editor")) return;
 
 	PropertyManagementComponent::Instance()->OnStartBuilding();
 
-	Game::zoneManager->GetZoneControlObject()->OnZonePropertyEditBegin();
+	if (auto* const zoneControl = Game::zoneManager->GetZoneControlObject()) {
+		zoneControl->OnZonePropertyEditBegin();
+	}
 }
 
 void GameMessages::HandlePropertyEditorEnd(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "exit property editor")) return;
 
 	PropertyManagementComponent::Instance()->OnFinishBuilding();
 
-	Game::zoneManager->GetZoneControlObject()->OnZonePropertyEditEnd();
+	if (auto* const zoneControl = Game::zoneManager->GetZoneControlObject()) {
+		zoneControl->OnZonePropertyEditEnd();
+	}
 }
 
 void GameMessages::HandlePropertyContentsFromClient(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
@@ -2386,7 +2404,7 @@ void GameMessages::HandlePropertyModelEquipped(RakNet::BitStream& inStream, Enti
 }
 
 void GameMessages::HandlePlacePropertyModel(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "place a property model")) return;
 
 	LWOOBJID model;
 
@@ -2396,7 +2414,7 @@ void GameMessages::HandlePlacePropertyModel(RakNet::BitStream& inStream, Entity*
 }
 
 void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "update a property model")) return;
 
 	LWOOBJID model;
 	NiPoint3 position;
@@ -2415,7 +2433,7 @@ void GameMessages::HandleUpdatePropertyModel(RakNet::BitStream& inStream, Entity
 }
 
 void GameMessages::HandleDeletePropertyModel(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	if (!RequirePropertyOwner(sysAddr, "delete a property model")) return;
 
 	LWOOBJID model = LWOOBJID_EMPTY;
 	int deleteReason = 0;
@@ -2506,17 +2524,11 @@ void GameMessages::SendUnSmash(Entity* entity, LWOOBJID builderID, float duratio
 }
 
 void GameMessages::HandleControlBehaviors(RakNet::BitStream& inStream, Entity* entity, const SystemAddress& sysAddr) {
-	if (!PropertyManagementComponent::Instance()) return;
+	// Only the property owner can edit the behaviors of the models on it. Checked before any of the message is parsed.
+	if (!RequirePropertyOwner(sysAddr, "send a control behaviors command")) return;
 
 	auto* const owner = PropertyManagementComponent::Instance()->GetOwner();
 	if (!owner) return;
-
-	// Only the property owner can edit the behaviors of the models on it. Checked before any of the message is parsed.
-	auto* const sender = PlayerManager::GetPlayer(sysAddr);
-	if (sender != owner) {
-		LOG("Player %llu at (%s) sent a control behaviors command on a property they do not own", sender ? sender->GetObjectID() : LWOOBJID_EMPTY, sysAddr.ToString());
-		return;
-	}
 
 	AMFDeserialize reader;
 	std::unique_ptr<AMFArrayValue> amfArguments;
@@ -2584,18 +2596,8 @@ void GameMessages::HandleBBBSaveRequest(RakNet::BitStream& inStream, Entity* ent
 												______/ /
 												'------'
 	*/
-	// Models can only be saved on a property, and the save below adds the new model to it.
-	if (!PropertyManagementComponent::Instance()) return;
-
-	auto* const owner = PropertyManagementComponent::Instance()->GetOwner();
-	if (!owner) return;
-
 	// Only the property owner can add models to it. Checked before any of the model is read.
-	auto* const sender = PlayerManager::GetPlayer(sysAddr);
-	if (sender != owner) {
-		LOG("Player %llu at (%s) tried to save a model on a property they do not own", sender ? sender->GetObjectID() : LWOOBJID_EMPTY, sysAddr.ToString());
-		return;
-	}
+	if (!RequirePropertyOwner(sysAddr, "save a model")) return;
 
 	LWOOBJID localId;
 

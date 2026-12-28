@@ -79,6 +79,22 @@ PropertyManagementComponent::PropertyManagementComponent(Entity* parent, const i
 	}
 }
 
+PropertyManagementComponent::~PropertyManagementComponent() {
+	if (instance == this) {
+		instance = nullptr;
+	}
+}
+
+bool PropertyManagementComponent::IsOwner(const SystemAddress& sysAddr) {
+	if (!instance) return false;
+
+	auto* const ownerEntity = instance->GetOwner();
+	if (!ownerEntity) return false;
+
+	auto* const sender = PlayerManager::GetPlayer(sysAddr);
+	return sender != nullptr && sender == ownerEntity;
+}
+
 LWOOBJID PropertyManagementComponent::GetOwnerId() const {
 	return owner;
 }
@@ -118,6 +134,14 @@ std::vector<NiPoint3> PropertyManagementComponent::GetPaths() const {
 	}
 
 	return paths;
+}
+
+const std::string& PropertyManagementComponent::GetPropertyName() const {
+	return propertyName;
+}
+
+const std::string& PropertyManagementComponent::GetPropertyDescription() const {
+	return propertyDescription;
 }
 
 PropertyPrivacyOption PropertyManagementComponent::GetPrivacyOption() const {

@@ -45,7 +45,7 @@ public:
 
 	void Disconnect(const SystemAddress& sysAddr, eServerDisconnectIdentifiers disconNotifyID);
 
-	bool IsConnected(const SystemAddress& sysAddr);
+	virtual bool IsConnected(const SystemAddress& sysAddr);
 	const std::string& GetIP() const { return mIP; }
 	const int GetPort() const { return mPort; }
 	const int GetMaxConnections() const { return mMaxConnections; }
