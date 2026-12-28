@@ -84,14 +84,14 @@ void ChatPacketHandler::HandleFriendlistRequest(Packet* packet) {
 void ChatPacketHandler::HandleFriendRequest(Packet* packet) {
 	CINSTREAM_SKIP_HEADER;
 
-	LWOOBJID requestorPlayerID;
-	LUWString LUplayerName;
+	LWOOBJID requestorPlayerID{ LWOOBJID_EMPTY };
+	LUWString LUplayerName{};
 	char isBestFriendRequest{};
 
-	inStream.Read(requestorPlayerID);
+	if (!inStream.Read(requestorPlayerID)) return;
 	inStream.IgnoreBytes(4);
-	inStream.Read(LUplayerName);
-	inStream.Read(isBestFriendRequest);
+	if (!inStream.Read(LUplayerName)) return;
+	if (!inStream.Read(isBestFriendRequest)) return;
 
 	auto playerName = LUplayerName.GetAsString();
 
@@ -221,9 +221,9 @@ void ChatPacketHandler::HandleFriendRequest(Packet* packet) {
 			SendFriendResponse(requestor, requestee, eAddFriendResponseType::THEIRFRIENDLISTFULL, false);
 		} else if (requestor.friends.size() >= maxFriends) {
 			SendFriendResponse(requestor, requestee, eAddFriendResponseType::YOURFRIENDSLISTFULL, false);
-		} else {
+		} else if (SendFriendRequest(requestee, requestor)) {
 			// Do not send this if we are requesting to be a best friend.
-			SendFriendRequest(requestee, requestor);
+			Game::playerContainer.AddPendingFriendRequest(requestor.playerID, requestee.playerID);
 		}
 	}
 }
@@ -231,19 +231,24 @@ void ChatPacketHandler::HandleFriendRequest(Packet* packet) {
 void ChatPacketHandler::HandleFriendResponse(Packet* packet) {
 	CINSTREAM_SKIP_HEADER;
 
-	LWOOBJID playerID;
-	eAddFriendResponseCode clientResponseCode;
-	LUWString friendName;
+	LWOOBJID playerID{ LWOOBJID_EMPTY };
+	eAddFriendResponseCode clientResponseCode{};
+	LUWString friendName{};
 
-	inStream.Read(playerID);
+	if (!inStream.Read(playerID)) return;
 	inStream.IgnoreBytes(4);
-	inStream.Read(clientResponseCode);
-	inStream.Read(friendName);
+	if (!inStream.Read(clientResponseCode)) return;
+	if (!inStream.Read(friendName)) return;
 
 	//Now to try and find both of these:
 	auto& requestor = Game::playerContainer.GetPlayerDataMutable(playerID);
 	auto& requestee = Game::playerContainer.GetPlayerDataMutable(friendName.GetAsString());
 	if (!requestor || !requestee) return;
+
+	if (requestor.playerID == requestee.playerID) {
+		LOG("Player %llu attempted to respond to a friend request from themselves.", requestor.playerID);
+		return;
+	}
 
 	eAddFriendResponseType serverResponseCode{};
 	uint8_t isAlreadyBestFriends = 0U;
@@ -261,6 +266,15 @@ void ChatPacketHandler::HandleFriendResponse(Packet* packet) {
 	case eAddFriendResponseCode::REJECTED:
 		serverResponseCode = eAddFriendResponseType::DECLINED;
 		break;
+	default:
+		LOG("Player %llu sent invalid friend response code %u.", requestor.playerID, static_cast<uint32_t>(GeneralUtils::ToUnderlying(clientResponseCode)));
+		return;
+	}
+
+	// Verify and consume the pending friend request from requestee (original sender) to requestor (responder).
+	if (!Game::playerContainer.ConsumePendingFriendRequest(requestee.playerID, requestor.playerID)) {
+		LOG("Player %llu sent friend response to %llu without a pending friend request.", requestor.playerID, requestee.playerID);
+		return;
 	}
 
 	// Now that we have handled the base cases, we need to check the other cases.
@@ -271,12 +285,40 @@ void ChatPacketHandler::HandleFriendResponse(Packet* packet) {
 				if (friendData.isBestFriend) {
 					isAlreadyBestFriends = 1U;
 				}
+				Game::playerContainer.ConsumePendingFriendRequest(requestor.playerID, requestee.playerID);
+				break;
 			}
 		}
 	}
 
 	// This message is NOT sent for best friends and is handled differently for those requests.
 	if (serverResponseCode == eAddFriendResponseType::ACCEPTED) {
+		// Re-verify GM friend restriction in case GM level changed after the request was sent.
+		if (requestor.gmLevel > eGameMasterLevel::CIVILIAN && requestee.gmLevel == eGameMasterLevel::CIVILIAN) {
+			SendFriendResponse(requestee, requestor, eAddFriendResponseType::MYTHRAN);
+			return;
+		}
+
+		const auto maxFriends = Game::playerContainer.GetMaxNumberOfFriends();
+		const bool requestorFull = requestor.friends.size() >= maxFriends;
+		const bool requesteeFull = requestee.friends.size() >= maxFriends;
+		if (requestorFull || requesteeFull) {
+			SendFriendResponse(
+				requestor,
+				requestee,
+				requestorFull ? eAddFriendResponseType::YOURFRIENDSLISTFULL : eAddFriendResponseType::THEIRFRIENDLISTFULL,
+				false);
+			SendFriendResponse(
+				requestee,
+				requestor,
+				requesteeFull ? eAddFriendResponseType::YOURFRIENDSLISTFULL : eAddFriendResponseType::THEIRFRIENDLISTFULL,
+				false);
+			return;
+		}
+
+		// If both players sent requests to each other, consume the reverse direction as well.
+		Game::playerContainer.ConsumePendingFriendRequest(requestor.playerID, requestee.playerID);
+
 		// Add the each player to the others friend list.
 		auto& requestorData = requestee.friends.emplace_back();
 		requestorData.zoneID = requestor.zoneID;
@@ -625,12 +667,12 @@ void ChatPacketHandler::SendFriendUpdate(const PlayerData& friendData, const Pla
 	SEND_PACKET;
 }
 
-void ChatPacketHandler::SendFriendRequest(const PlayerData& receiver, const PlayerData& sender) {
+bool ChatPacketHandler::SendFriendRequest(const PlayerData& receiver, const PlayerData& sender) {
 	//Make sure people aren't requesting people that they're already friends with:
 	for (const auto& fr : receiver.friends) {
 		if (fr.friendID == sender.playerID) {
 			SendFriendResponse(sender, receiver, eAddFriendResponseType::ALREADYFRIEND, fr.isBestFriend);
-			return; //we have this player as a friend, yeet this function so it doesn't send another request.
+			return false; //we have this player as a friend, yeet this function so it doesn't send another request.
 		}
 	}
 
@@ -645,6 +687,7 @@ void ChatPacketHandler::SendFriendRequest(const PlayerData& receiver, const Play
 
 	SystemAddress sysAddr = receiver.worldServerSysAddr;
 	SEND_PACKET;
+	return true;
 }
 
 void ChatPacketHandler::SendFriendResponse(const PlayerData& receiver, const PlayerData& sender, eAddFriendResponseType responseCode, uint8_t isBestFriendsAlready, uint8_t isBestFriendRequest) {
