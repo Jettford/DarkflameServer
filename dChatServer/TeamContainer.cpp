@@ -27,46 +27,45 @@ const std::vector<TeamData*>& TeamContainer::GetTeams() {
 
 void TeamContainer::Shutdown() {
 	for (auto* team : g_TeamContainer.mTeams) if (team) delete team;
+	g_TeamContainer.mTeams.clear();
 }
 
 void TeamContainer::HandleTeamInvite(Packet* packet) {
 	CINSTREAM_SKIP_HEADER;
 
-	LWOOBJID playerID;
+	LWOOBJID playerID = LWOOBJID_EMPTY;
 	LUWString invitedPlayer;
 
-	inStream.Read(playerID);
+	if (!inStream.Read(playerID)) return;
 	inStream.IgnoreBytes(4);
-	inStream.Read(invitedPlayer);
+	if (!inStream.Read(invitedPlayer)) return;
 
 	const auto& player = Game::playerContainer.GetPlayerData(playerID);
 
 	if (!player) return;
 
-	auto* team = GetTeam(playerID);
-
-	if (team == nullptr) {
-		team = CreateTeam(playerID);
-	}
-
 	const auto& other = Game::playerContainer.GetPlayerData(invitedPlayer.GetAsString());
 
-	if (!other) return;
+	if (!other || other.playerID == player.playerID) return;
 
 	if (GetTeam(other.playerID) != nullptr) {
 		return;
 	}
 
-	if (team->memberIDs.size() > 3) {
-		// no more teams greater than 4
+	auto* team = GetTeam(playerID);
 
-		LOG("Someone tried to invite a 5th player to a team");
-		return;
+	if (team != nullptr) {
+		if (team->local) {
+			return;
+		}
+
+		if (team->memberIDs.size() > 3) {
+			// no more teams greater than 4
+
+			LOG("Someone tried to invite a 5th player to a team");
+			return;
+		}
 	}
-
-	SendTeamInvite(other, player);
-
-	LOG("Got team invite: %llu -> %s", playerID, invitedPlayer.GetAsString().c_str());
 
 	bool failed = false;
 	for (const auto& ignore : other.ignoredPlayers) {
@@ -76,8 +75,26 @@ void TeamContainer::HandleTeamInvite(Packet* packet) {
 		}
 	}
 
+	if (failed) {
+		ChatPackets::TeamInviteInitialResponse response{};
+		response.inviteFailedToSend = true;
+		response.playerName = invitedPlayer.string;
+		ChatPackets::SendRoutedMsg(response, playerID, player.worldServerSysAddr);
+		return;
+	}
+
+	if (team == nullptr) {
+		team = CreateTeam(playerID);
+	}
+
+	team->pendingInvites.insert(other.playerID);
+
+	SendTeamInvite(other, player);
+
+	LOG("Got team invite: %llu -> %s", playerID, invitedPlayer.GetAsString().c_str());
+
 	ChatPackets::TeamInviteInitialResponse response{};
-	response.inviteFailedToSend = failed;
+	response.inviteFailedToSend = false;
 	response.playerName = invitedPlayer.string;
 	ChatPackets::SendRoutedMsg(response, playerID, player.worldServerSysAddr);
 }
@@ -85,34 +102,52 @@ void TeamContainer::HandleTeamInvite(Packet* packet) {
 void TeamContainer::HandleTeamInviteResponse(Packet* packet) {
 	CINSTREAM_SKIP_HEADER;
 	LWOOBJID playerID = LWOOBJID_EMPTY;
-	inStream.Read(playerID);
+	if (!inStream.Read(playerID)) return;
 	uint32_t size = 0;
-	inStream.Read(size);
+	if (!inStream.Read(size)) return;
 	char declined = 0;
-	inStream.Read(declined);
+	if (!inStream.Read(declined)) return;
 	LWOOBJID leaderID = LWOOBJID_EMPTY;
-	inStream.Read(leaderID);
+	if (!inStream.Read(leaderID)) return;
 
 	LOG("Invite reponse received: %llu -> %llu (%d)", playerID, leaderID, declined);
-
-	if (declined) {
-		return;
-	}
 
 	auto* team = GetTeam(leaderID);
 
 	if (team == nullptr) {
 		LOG("Failed to find team for leader (%llu)", leaderID);
-
-		team = GetTeam(playerID);
+		return;
 	}
 
-	if (team == nullptr) {
-		LOG("Failed to find team for player (%llu)", playerID);
+	if (team->local) {
+		LOG("Rejected team invite response from %llu for local team %llu", playerID, team->teamID);
+		return;
+	}
+
+	if (!team->pendingInvites.contains(playerID)) {
+		LOG("Rejected team invite response from %llu for leader (%llu): no pending invite", playerID, leaderID);
+		return;
+	}
+
+	team->pendingInvites.erase(playerID);
+
+	if (declined) {
+		if (team->memberIDs.size() <= 1 && team->pendingInvites.empty()) {
+			DisbandTeam(team, LWOOBJID_EMPTY, u"");
+		}
+		return;
+	}
+
+	if (GetTeam(playerID) != nullptr) {
+		LOG("Rejected team invite response from %llu: player is already in a team", playerID);
+		if (team->memberIDs.size() <= 1 && team->pendingInvites.empty()) {
+			DisbandTeam(team, LWOOBJID_EMPTY, u"");
+		}
 		return;
 	}
 
 	AddMember(team, playerID);
+	ClearPendingInvites(playerID);
 }
 
 void TeamContainer::HandleTeamLeave(Packet* packet) {
@@ -171,9 +206,9 @@ void TeamContainer::HandleTeamPromote(Packet* packet) {
 	LWOOBJID playerID = LWOOBJID_EMPTY;
 	LUWString promotedPlayer;
 
-	inStream.Read(playerID);
+	if (!inStream.Read(playerID)) return;
 	inStream.IgnoreBytes(4);
-	inStream.Read(promotedPlayer);
+	if (!inStream.Read(promotedPlayer)) return;
 
 	LOG("(%llu) promoting (%s) to team leader", playerID, promotedPlayer.GetAsString().c_str());
 
@@ -185,6 +220,11 @@ void TeamContainer::HandleTeamPromote(Packet* packet) {
 
 	if (team != nullptr) {
 		if (team->leaderID != playerID) return;
+
+		if (std::ranges::find(team->memberIDs, promoted.playerID) == team->memberIDs.end()) {
+			LOG("(%llu) tried to promote non-member (%llu) to team leader", playerID, promoted.playerID);
+			return;
+		}
 
 		PromoteMember(team, promoted.playerID);
 	}
@@ -593,6 +633,9 @@ void TeamContainer::RemoveMember(TeamData* team, LWOOBJID causingPlayerID, bool 
 }
 
 void TeamContainer::PromoteMember(TeamData* team, LWOOBJID newLeader) {
+	if (team == nullptr) return;
+	if (std::ranges::find(team->memberIDs, newLeader) == team->memberIDs.end()) return;
+
 	team->leaderID = newLeader;
 
 	for (const auto memberId : team->memberIDs) {
@@ -621,9 +664,29 @@ void TeamContainer::DisbandTeam(TeamData* team, const LWOOBJID causingPlayerID, 
 
 	UpdateTeamsOnWorld(team, true);
 
+	team->pendingInvites.clear();
+
 	GetTeamsMut().erase(index);
 
 	delete team;
+}
+
+void TeamContainer::ClearPendingInvites(LWOOBJID playerID) {
+	std::vector<TeamData*> teamsToDisband;
+
+	for (auto* team : GetTeams()) {
+		if (team == nullptr) continue;
+
+		if (team->pendingInvites.erase(playerID) > 0) {
+			if (!team->local && team->memberIDs.size() <= 1 && team->pendingInvites.empty()) {
+				teamsToDisband.push_back(team);
+			}
+		}
+	}
+
+	for (auto* team : teamsToDisband) {
+		DisbandTeam(team, LWOOBJID_EMPTY, u"");
+	}
 }
 
 void TeamContainer::TeamStatusUpdate(TeamData* team) {
