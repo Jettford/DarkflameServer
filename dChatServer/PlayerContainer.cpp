@@ -102,6 +102,8 @@ void PlayerContainer::RemovePlayer(const LWOOBJID playerID) {
 		if (fd) ChatPacketHandler::SendFriendUpdate(fd, player, 0, fr.isBestFriend);
 	}
 
+	TeamContainer::ClearPendingInvites(playerID);
+
 	auto* team = TeamContainer::GetTeam(playerID);
 
 	if (team != nullptr) {
