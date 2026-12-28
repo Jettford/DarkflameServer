@@ -33,9 +33,13 @@ bool PlayerManager::RemovePlayer(Entity* player) {
 }
 
 Entity* PlayerManager::GetPlayer(const SystemAddress& sysAddr) {
-	auto* entity = UserManager::Instance()->GetUser(sysAddr)->GetLastUsedChar()->GetEntity();
+	auto* const user = UserManager::Instance()->GetUser(sysAddr);
+	if (!user) return nullptr;
 
-	return entity;
+	auto* const character = user->GetLastUsedChar();
+	if (!character) return nullptr;
+
+	return character->GetEntity();
 }
 
 Entity* PlayerManager::GetPlayer(const std::string& name) {

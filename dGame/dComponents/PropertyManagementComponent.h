@@ -34,7 +34,16 @@ class PropertyManagementComponent final : public Component {
 public:
 	static constexpr eReplicaComponentType ComponentType = eReplicaComponentType::PROPERTY_MANAGEMENT;
 	PropertyManagementComponent(Entity* parent, const int32_t componentID);
+	~PropertyManagementComponent() override;
 	static PropertyManagementComponent* Instance();
+
+	/**
+	 * Checks whether the player at the given address is the owner of the current property.
+	 * Returns false when no property instance exists, the property has no owner, or the sender does not match the owner.
+	 * @param sysAddr the address of the client sending a property-mutating message
+	 * @return true if sysAddr belongs to the current property owner, false otherwise
+	 */
+	static bool IsOwner(const SystemAddress& sysAddr);
 
 	/**
 	 * Event handler for when an entity requests information about this property, will send back whether it's owned, etc.
@@ -79,6 +88,18 @@ public:
 	 * @return the paths that this property has
 	 */
 	std::vector<NiPoint3> GetPaths() const;
+
+	/**
+	 * Returns the name of this property
+	 * @return the name of this property
+	 */
+	const std::string& GetPropertyName() const;
+
+	/**
+	 * Returns the description of this property
+	 * @return the description of this property
+	 */
+	const std::string& GetPropertyDescription() const;
 
 	/**
 	 * Returns the privacy options for this property
