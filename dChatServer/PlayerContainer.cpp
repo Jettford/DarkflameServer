@@ -86,6 +86,45 @@ void PlayerContainer::Update(const float deltaTime) {
 			++it;
 		}
 	}
+
+	for (auto it = m_PendingFriendRequests.begin(); it != m_PendingFriendRequests.end();) {
+		it->second -= deltaTime;
+
+		if (it->second <= 0.0f) {
+			it = m_PendingFriendRequests.erase(it);
+		} else {
+			++it;
+		}
+	}
+}
+
+void PlayerContainer::AddPendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID) {
+	if (requestorID == LWOOBJID_EMPTY || requesteeID == LWOOBJID_EMPTY || requestorID == requesteeID) {
+		return;
+	}
+
+	m_PendingFriendRequests.insert_or_assign({ requestorID, requesteeID }, PendingFriendRequestTTL);
+}
+
+bool PlayerContainer::HasPendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID) const {
+	return m_PendingFriendRequests.contains({ requestorID, requesteeID });
+}
+
+bool PlayerContainer::ConsumePendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID) {
+	const auto it = m_PendingFriendRequests.find({ requestorID, requesteeID });
+	if (it == m_PendingFriendRequests.end()) {
+		return false;
+	}
+
+	m_PendingFriendRequests.erase(it);
+	return true;
+}
+
+void PlayerContainer::ClearPendingFriendRequests(const LWOOBJID playerID) {
+	std::erase_if(m_PendingFriendRequests, [playerID](const auto& entry) {
+		const auto& [requestorID, requesteeID] = entry.first;
+		return requestorID == playerID || requesteeID == playerID;
+	});
 }
 
 void PlayerContainer::RemovePlayer(const LWOOBJID playerID) {
@@ -112,6 +151,7 @@ void PlayerContainer::RemovePlayer(const LWOOBJID playerID) {
 
 	m_PlayerCount--;
 	LOG("Removed user: %llu", playerID);
+	ClearPendingFriendRequests(playerID);
 	m_Players.erase(playerID);
 
 	Database::Get()->UpdateActivityLog(playerID, eActivityType::PlayerLoggedOut, player.zoneID.GetMapID());
@@ -190,10 +230,14 @@ const PlayerData& PlayerContainer::GetPlayerData(const std::string& playerName) 
 }
 
 void PlayerContainer::Shutdown() {
+	m_PendingFriendRequests.clear();
+	m_PlayersToRemove.clear();
 	m_Players.erase(LWOOBJID_EMPTY);
 	while (!m_Players.empty()) {
 		const auto& [id, playerData] = *m_Players.begin();
 		Database::Get()->UpdateActivityLog(id, eActivityType::PlayerLoggedOut, playerData.zoneID.GetMapID());
 		m_Players.erase(m_Players.begin());
 	}
+	m_Names.clear();
+	m_PlayerCount = 0;
 }

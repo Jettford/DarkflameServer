@@ -6,6 +6,7 @@
 #include "Game.h"
 #include "dServer.h"
 #include <unordered_map>
+#include <utility>
 
 enum class eGameMasterLevel : uint8_t;
 
@@ -64,6 +65,8 @@ struct TeamData {
 
 class PlayerContainer {
 public:
+	static constexpr float PendingFriendRequestTTL = 300.0f;
+
 	void Initialize();
 	void InsertPlayer(Packet* packet);
 	void ScheduleRemovePlayer(Packet* packet);
@@ -71,6 +74,11 @@ public:
 	void MuteUpdate(Packet* packet);
 	void BroadcastMuteUpdate(LWOOBJID player, time_t time);
 	void Shutdown();
+
+	void AddPendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID);
+	[[nodiscard]] bool HasPendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID) const;
+	bool ConsumePendingFriendRequest(const LWOOBJID requestorID, const LWOOBJID requesteeID);
+	void ClearPendingFriendRequests(const LWOOBJID playerID);
 
 	const PlayerData& GetPlayerData(const LWOOBJID& playerID);
 	const PlayerData& GetPlayerData(const std::string& playerName);
@@ -91,6 +99,7 @@ private:
 	std::map<LWOOBJID, PlayerData> m_Players;
 	std::unordered_map<LWOOBJID, std::u16string> m_Names;
 	std::map<LWOOBJID, float> m_PlayersToRemove;
+	std::map<std::pair<LWOOBJID, LWOOBJID>, float> m_PendingFriendRequests;
 	uint32_t m_MaxNumberOfBestFriends = 5;
 	uint32_t m_MaxNumberOfFriends = 50;
 	uint32_t m_PlayerCount = 0;
